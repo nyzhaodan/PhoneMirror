@@ -40,23 +40,18 @@ BITRATES = ["100M", "60M", "50M", "40M", "30M", "20M", "12M", "8M", "4M", "2M"]
 CODECS = [("H.264（兼容性最好）", "h264"),
           ("H.265 / HEVC（同码率更清晰）", "h265"),
           ("AV1（仅新机型支持）", "av1")]
+ORIENTS = [("竖屏", 0), ("横屏·顺时针", 90), ("横屏·逆时针", 270), ("倒立", 180)]
 WIDTH_ITEMS = [("自适应", "auto"), ("窄", "narrow"), ("中", "medium"),
                ("宽", "wide"), ("半屏", "half")]
 PRESETS = {
-    "极速（720p 60fps 4M）": (720, 60, "4M", "h264"),
-    "流畅（1080p 60fps 8M）": (1080, 60, "8M", "h264"),
-    "高清（1080p 90fps 20M）": (1080, 90, "20M", "h264"),
-    "H.265 均衡（1080p 60fps 8M）": (1080, 60, "8M", "h265"),
-    "锐利（1440p 60fps 20M）": (1440, 60, "20M", "h264"),
-    "超清（1440p 60fps 40M H.265）": (1440, 60, "40M", "h265"),
-    "4K 极清（2160p 30fps 60M H.265）": (2160, 30, "60M", "h265"),
-    "平板·1200p（60fps 12M）": (1200, 60, "12M", "h264"),
-    "平板·1600p（60fps 20M）": (1600, 60, "20M", "h264"),
-    "机顶盒·1080p（60fps 12M）": (1080, 60, "12M", "h264"),
-    "机顶盒·4K（2160p 30fps 30M）": (2160, 30, "30M", "h264"),
-    "桌面·1080p（1920×1080 60fps 20M）": (1080, 60, "20M", "h264"),
-    "桌面·1440p（2560×1440 60fps 30M）": (1440, 60, "30M", "h264"),
-    "电视机·720p（60fps 4M）": (720, 60, "4M", "h264"),
+    "竖屏·720p（60fps 4M）": (720, 60, "4M", "h264", 0),
+    "竖屏·1080p（60fps 8M）": (1080, 60, "8M", "h264", 0),
+    "竖屏·1440p（60fps 20M）": (1440, 60, "20M", "h264", 0),
+    "竖屏·2160p 4K（30fps 40M H.265）": (2160, 30, "40M", "h265", 0),
+    "横屏·720p（60fps 4M）": (720, 60, "4M", "h264", 90),
+    "横屏·1080p（60fps 8M）": (1080, 60, "8M", "h264", 90),
+    "横屏·1440p（60fps 20M）": (1440, 60, "20M", "h264", 90),
+    "横屏·2160p 4K（30fps 40M H.265）": (2160, 30, "40M", "h265", 90),
     "自定义": None,
 }
 
@@ -395,7 +390,7 @@ def parse_mb(bitrate: str) -> int:
 class QualityPopup(QtWidgets.QDialog):
     """画质设置小窗：预设或直接改分辨率 / 帧率 / 码率 / 编码器。"""
 
-    applied = Signal(str, int, int, str, str)   # 预设名, 高度, 帧率, 码率, 编码器
+    applied = Signal(str, int, int, str, str, int)   # 预设, 高, 帧率, 码率, 编码器, 方向
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -437,11 +432,17 @@ class QualityPopup(QtWidgets.QDialog):
             self.cmb_codec.addItem(text, value)
         lay.addWidget(self.cmb_codec, 2, 3)
 
+        lay.addWidget(QtWidgets.QLabel("方向"), 3, 0)
+        self.cmb_orient = QtWidgets.QComboBox()
+        for text, value in ORIENTS:
+            self.cmb_orient.addItem(text, value)
+        lay.addWidget(self.cmb_orient, 3, 1, 1, 3)
+
         self.warn = QtWidgets.QLabel()
         self.warn.setObjectName("hint")
         self.warn.setWordWrap(True)
         self.warn.setMinimumHeight(32)
-        lay.addWidget(self.warn, 3, 0, 1, 4)
+        lay.addWidget(self.warn, 4, 0, 1, 4)
 
         row = QtWidgets.QHBoxLayout()
         self.btn_ok = QtWidgets.QPushButton("应用")
@@ -452,25 +453,27 @@ class QualityPopup(QtWidgets.QDialog):
         row.addStretch(1)
         row.addWidget(self.btn_no)
         row.addWidget(self.btn_ok)
-        lay.addLayout(row, 4, 0, 1, 4)
+        lay.addLayout(row, 5, 0, 1, 4)
 
         self.preset.currentIndexChanged.connect(self._on_preset)
-        for w in (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
+        for w in (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec, self.cmb_orient):
             w.currentIndexChanged.connect(self._on_manual)
         self.setFixedWidth(400)
 
     def load(self, preset_name: str, size: int, fps: int, bitrate: str,
-             codec: str = "h264") -> None:
-        for w in (self.preset, self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
+             codec: str = "h264", orient: int = 0) -> None:
+        widgets = (self.preset, self.cmb_size, self.cmb_fps, self.cmb_br,
+                   self.cmb_codec, self.cmb_orient)
+        for w in widgets:
             w.blockSignals(True)
         idx = self.preset.findText(preset_name)
         self.preset.setCurrentIndex(idx if idx >= 0 else self.preset.count() - 1)
-        self._fill(size, fps, bitrate, codec)
-        for w in (self.preset, self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
+        self._fill(size, fps, bitrate, codec, orient)
+        for w in widgets:
             w.blockSignals(False)
         self._refresh_warn()
 
-    def _fill(self, size: int, fps: int, bitrate: str, codec: str) -> None:
+    def _fill(self, size: int, fps: int, bitrate: str, codec: str, orient: int) -> None:
         i = self.cmb_size.findData(size)
         self.cmb_size.setCurrentIndex(i if i >= 0 else 0)
         i = self.cmb_fps.findData(fps)
@@ -479,16 +482,19 @@ class QualityPopup(QtWidgets.QDialog):
         self.cmb_br.setCurrentIndex(i if i >= 0 else 0)
         i = self.cmb_codec.findData(codec)
         self.cmb_codec.setCurrentIndex(i if i >= 0 else 0)
+        i = self.cmb_orient.findData(orient)
+        self.cmb_orient.setCurrentIndex(i if i >= 0 else 0)
 
     def _on_preset(self, index: int) -> None:
         spec = PRESETS.get(self.preset.itemText(index))
         if not spec:
             return
-        size, fps, bitrate, codec = spec
-        for w in (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
+        size, fps, bitrate, codec, orient = spec
+        widgets = (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec, self.cmb_orient)
+        for w in widgets:
             w.blockSignals(True)
-        self._fill(size, fps, bitrate, codec)
-        for w in (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
+        self._fill(size, fps, bitrate, codec, orient)
+        for w in widgets:
             w.blockSignals(False)
         self._refresh_warn()
 
@@ -511,7 +517,8 @@ class QualityPopup(QtWidgets.QDialog):
         self.applied.emit(self.preset.currentText(), int(self.cmb_size.currentData() or 0),
                           int(self.cmb_fps.currentData() or 60),
                           str(self.cmb_br.currentData() or "8M"),
-                          str(self.cmb_codec.currentData() or "h264"))
+                          str(self.cmb_codec.currentData() or "h264"),
+                          int(self.cmb_orient.currentData() or 0))
         self.accept()
 
 
@@ -702,7 +709,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """设置项一改就生效，不用手动断开再投。"""
         for w, name in ((self.size_combo, "分辨率"), (self.fps_combo, "帧率"),
                         (self.bitrate_combo, "码率"), (self.codec_combo, "编码器"),
-                        (self.audio_combo, "声音"),
+                        (self.orient_combo, "方向"), (self.audio_combo, "声音"),
                         (self.control_combo, "控制方式"), (self.camera_combo, "摄像头方向"),
                         (self.mode_combo, "投屏模式")):
             w.currentIndexChanged.connect(lambda _i=0, n=name: self._live_apply(n))
@@ -940,10 +947,16 @@ class MainWindow(QtWidgets.QMainWindow):
         ql.addWidget(QtWidgets.QLabel("编码器"), 2, 2)
         ql.addWidget(self.codec_combo, 2, 3)
 
+        self.orient_combo = QtWidgets.QComboBox()
+        for text, value in ORIENTS:
+            self.orient_combo.addItem(text, value)
+        ql.addWidget(QtWidgets.QLabel("方向"), 3, 0)
+        ql.addWidget(self.orient_combo, 3, 1)
+
         self.quality_warn = QtWidgets.QLabel()
         self.quality_warn.setObjectName("hint")
         self.quality_warn.setWordWrap(True)
-        ql.addWidget(self.quality_warn, 3, 0, 1, 4)
+        ql.addWidget(self.quality_warn, 4, 0, 1, 4)
         lay.addWidget(gb)
 
         gb2 = QtWidgets.QGroupBox("行为")
@@ -1636,7 +1649,8 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception:  # noqa: BLE001
             self.chk_autostart.setChecked(False)
 
-        preset = c.get("quality_preset", "流畅")
+        self._loading_cfg = True
+        preset = str(c.get("quality_preset", "竖屏·1080p"))
         for i in range(self.preset_combo.count()):
             if self.preset_combo.itemText(i).startswith(preset):
                 self.preset_combo.setCurrentIndex(i)
@@ -1653,6 +1667,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bitrate_combo.setCurrentIndex(max(0, idx))
         idx = self.codec_combo.findData(c.get("codec", "h264"))
         self.codec_combo.setCurrentIndex(max(0, idx))
+        idx = self.orient_combo.findData(int(c.get("display_orientation", 0) or 0))
+        self.orient_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._loading_cfg = False
 
         control = "uhid" if c.get("hw_input") else ("sdk" if c.get("control", True) else "none")
         for i in range(self.control_combo.count()):
@@ -1711,7 +1728,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "record": self.chk_record.isChecked(),
             "show_touches": self.chk_touches.isChecked(),
             "camera_facing": self.camera_combo.currentData() or "back",
-            "display_orientation": int(self.cfg.get("display_orientation", 0) or 0),
+            "display_orientation": (int(self.orient_combo.currentData() or 0)
+                                    if getattr(self, "orient_combo", None) is not None
+                                    else int(self.cfg.get("display_orientation", 0) or 0)),
         })
         config.save(self.cfg)
 
@@ -2006,7 +2025,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for w in (self.size_combo, self.fps_combo, self.bitrate_combo, self.codec_combo):
             w.setEnabled(editable)
         if preset:
-            size, fps, br, codec = preset
+            size, fps, br, codec, orient = preset
             idx = self.size_combo.findData(size)
             self.size_combo.setCurrentIndex(idx if idx >= 0 else 0)
             idx = self.fps_combo.findData(fps)
@@ -2015,6 +2034,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.bitrate_combo.setCurrentIndex(idx if idx >= 0 else 0)
             idx = self.codec_combo.findData(codec)
             self.codec_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            # 预设自带方向（竖屏 / 横屏）；加载配置时不覆盖已保存的角度
+            if getattr(self, "orient_combo", None) is not None \
+                    and not getattr(self, "_loading_cfg", False):
+                idx = self.orient_combo.findData(orient)
+                self.orient_combo.blockSignals(True)
+                self.orient_combo.setCurrentIndex(idx if idx >= 0 else 0)
+                self.orient_combo.blockSignals(False)
+                self.cfg["display_orientation"] = orient
         self._update_quality_warn()
 
     def _update_quality_warn(self, *_a) -> None:
@@ -2072,7 +2099,7 @@ class MainWindow(QtWidgets.QMainWindow):
             camera=(mode == "camera"),
             camera_facing=self.camera_combo.currentData() or "back",
             show_touches=self.chk_touches.isChecked(),
-            display_orientation=int(self.cfg.get("display_orientation", 0) or 0),
+            display_orientation=int(self.orient_combo.currentData() or 0),
         )
         if not self.pro:      # 基础档：1080p 以内 + 20M 以内 + H.264
             o.max_size = min(o.max_size or lic.FREE_SIZE, lic.FREE_SIZE)
@@ -2166,12 +2193,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 fill = (mode in ("tv", "tablet")
                         or (mode == "auto" and kind in ("tv", "tablet")))
                 options.fill_screen = fill
-                # 自动识别出平板/盒子时，顺手套用对应的分辨率预设
-                if mode == "auto":
-                    if kind == "tv":
-                        options.max_size, options.max_fps, options.bitrate = 1920, 60, "12M"
-                    elif kind == "tablet":
-                        options.max_size, options.max_fps, options.bitrate = 1600, 60, "20M"
             if err:
                 return (0, "", False, err)
             return (sess.start(), kind, fill, "")
@@ -2761,7 +2782,8 @@ class MainWindow(QtWidgets.QMainWindow):
                  int(self.size_combo.currentData() or 0),
                  int(self.fps_combo.currentData() or 60),
                  str(self.bitrate_combo.currentData() or "8M"),
-                 str(self.codec_combo.currentData() or "h264"))
+                 str(self.codec_combo.currentData() or "h264"),
+                 int(self.orient_combo.currentData() or 0))
         pop.adjustSize()
         w, h = pop.width(), pop.height()
         if self._bar_rect:                 # 有按键条就贴着它弹
@@ -2784,9 +2806,9 @@ class MainWindow(QtWidgets.QMainWindow):
         pop.exec()
 
     def _apply_quality(self, preset_name: str, size: int, fps: int, bitrate: str,
-                       codec: str = "h264") -> None:
+                       codec: str = "h264", orient: int = 0) -> None:
         widgets = (self.preset_combo, self.size_combo, self.fps_combo,
-                   self.bitrate_combo, self.codec_combo)
+                   self.bitrate_combo, self.codec_combo, self.orient_combo)
         for w in widgets:
             w.blockSignals(True)
         idx = self.preset_combo.findText(preset_name)
@@ -2805,11 +2827,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bitrate_combo.setCurrentIndex(max(0, idx))
         idx = self.codec_combo.findData(codec)
         self.codec_combo.setCurrentIndex(max(0, idx))
+        idx = self.orient_combo.findData(orient)
+        self.orient_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cfg["display_orientation"] = int(orient or 0)
         for w in widgets:
             w.blockSignals(False)
         self._update_quality_warn()
         self.append_log(f"画质：{self.size_combo.currentText()} / {fps}fps / {bitrate} / "
-                        f"{self.codec_combo.currentText()}")
+                        f"{self.codec_combo.currentText()} / {self.orient_combo.currentText()}")
         self._live_apply("画质")
 
     # ---------------------------------------------------------- 全屏
@@ -3063,6 +3088,11 @@ class MainWindow(QtWidgets.QMainWindow):
         cur = int(self.cfg.get("display_orientation", 0) or 0)
         nxt = (cur + 90) % 360
         self.cfg["display_orientation"] = nxt
+        if getattr(self, "orient_combo", None) is not None:
+            i = self.orient_combo.findData(nxt)
+            self.orient_combo.blockSignals(True)
+            self.orient_combo.setCurrentIndex(i if i >= 0 else 0)
+            self.orient_combo.blockSignals(False)
         self._save_cfg()
         name = {0: "0°（正）", 90: "90°（横屏·顺时针）",
                 180: "180°（倒立）", 270: "270°（横屏·逆时针）"}[nxt]
