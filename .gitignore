@@ -1,0 +1,29 @@
+# 构建产物
+dist/
+build/
+dist_release/
+*.spec
+build_installer/
+
+# 运行时生成
+settings.json
+rec/
+截图/
+取回的文件/
+tools/scrcpy/*.log
+
+# 临时
+__pycache__/
+*.pyc
+app/_*.png
+app/_*.mkv
+app/_*.txt
+
+# 本地运行文件
+/*.exe
+/icons/
+.icons/
+app/_test.apk
+
+# 本机授权状态
+license.json
