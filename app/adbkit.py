@@ -87,8 +87,12 @@ class Device:
     def title(self) -> str:
         label = self.model or self.product or self.serial
         label = label.replace("_", " ")
-        tag = "无线" if self.transport == "wifi" else "USB"
-        return f"{label}  [{tag}]"
+        if self.serial.startswith("emulator"):
+            return f"{label}  [模拟器]"
+        if self.transport == "wifi":
+            # 无线要带出 IP:端口，否则一堆型号名分不清哪台是哪台
+            return f"{label}  [无线] {self.serial}"
+        return f"{label}  [USB]"
 
     @property
     def usable(self) -> bool:
@@ -246,6 +250,28 @@ def disconnect_wireless(address: str, port: int = 5555) -> tuple[bool, str]:
     return rc == 0, out.strip()
 
 
+def ensure_wireless(addresses: list[str], timeout: float = 8.0) -> list[str]:
+    """把记过的无线地址重新连回来。
+
+    本机常驻着别的 adb（ApkStart、Android Studio、模拟器），它们版本不同，
+    谁先动就把 5037 上的 server 重启一次，重启后所有无线连接会掉，
+    `adb devices` 里就看不到设备。刷新前先把历史地址重连一遍即可恢复。
+    """
+    done: list[str] = []
+    for addr in addresses:
+        addr = (addr or "").strip()
+        if ":" not in addr:
+            continue
+        try:
+            rc, out = adb(["connect", addr], timeout=timeout)
+        except Exception:
+            continue
+        low = (out or "").lower()
+        if rc == 0 and "connected" in low and "failed" not in low and "cannot" not in low:
+            done.append(addr)
+    return done
+
+
 def enable_tcpip(serial: str, port: int = 5555) -> tuple[bool, str]:
     """USB 连着的设备切到无线模式（需要 Android 已开启无线调试或支持 adb tcpip）。"""
     rc, out = adb(["tcpip", str(port)], serial=serial, timeout=20)
@@ -369,8 +395,9 @@ def lan_scan(ports: tuple[int, ...] = (5555,)) -> list[dict]:
             continue
         seen.add(addr)
         ok, _msg = connect_wireless(addr)
-        if ok:
-            items.append({"name": ip, "service": "tcp", "address": addr, "kind": "connect"})
+        # 连不上也要返回：设备列表里得能看到它、点得到它
+        items.append({"name": ip, "service": "tcp", "address": addr,
+                      "kind": "connect", "connected": ok})
     return items
 
 

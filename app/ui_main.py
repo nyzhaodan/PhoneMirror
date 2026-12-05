@@ -483,9 +483,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pro = lic.is_pro()
         self.trial = lic.trial_state()
         self.sessions: dict[str, dict] = {}
+        # 扫描到但还没连上的地址（含需要配对的无线调试端口），user 点一下就能连
+        self._discovered: dict[str, dict] = {}
         self.dock: win32dock.AppBarDock | None = None
         self.docked_serial = ""
         self._active_serial = ""
+        self._prefer_serial = ""      # 下一次刷新要优先选中的设备（刚连上的那台）
         self._fill = False
         self._tasks: list[Task] = []
         self._reconnect_count: dict[str, int] = {}
@@ -1658,39 +1661,87 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def refresh_devices(self) -> None:
         self.btn_refresh.setEnabled(False)
-        self._run(adbkit.list_devices, self._on_devices,
+        # 先把记过的无线设备重连一遍：别的 adb（ApkStart/Android Studio）重启
+        # server 会把无线连接清掉，只 list 的话设备就像凭空消失了。
+        addrs = [h.get("serial", "") for h in self.cfg.get("history", [])
+                 if ":" in (h.get("serial") or "")][:6]
+        prefer = self._prefer_serial
+        self._prefer_serial = ""
+
+        def work():
+            if addrs:
+                adbkit.ensure_wireless(addrs)
+            # 顺手做一次 mdns 发现：开了「无线调试」的设备（联想平板这类随机端口）
+            # 不走 5555，只 list 的话根本不会出现在列表里。
+            try:
+                for it in adbkit.mdns_services():
+                    it.setdefault("connected", False)
+                    self._discovered[it["address"]] = it
+            except Exception:
+                pass
+            return adbkit.list_devices()
+
+        self._run(work, lambda devs: self._on_devices(devs, prefer),
                   lambda m: self.btn_refresh.setEnabled(True))
 
-    def _on_devices(self, devices) -> None:
+    def _on_devices(self, devices, prefer: str = "") -> None:
         self.btn_refresh.setEnabled(True)
-        prev = self.current_serial() or self.cfg.get("last_serial", "")
+        prev = prefer or self.current_serial() or self.cfg.get("last_serial", "")
+        live = {d.serial for d in devices}
 
-        def _rank(d):
-            t = d.title.lower()
+        def _rank(title):
+            t = title.lower()
             return 2 if ("box" in t or " tv" in t or "tv " in t) else 0
 
-        devices = sorted(devices, key=_rank)
+        rows: list[tuple[str, str]] = []
+        for d in sorted(devices, key=lambda x: _rank(x.title)):
+            rows.append((d.title, d.serial))
+
+        # 扫描到但当前连不上的地址也列出来，否则用户根本点不到它
+        extra = []
+        for addr, it in self._discovered.items():
+            if addr in live:
+                continue
+            it["connected"] = False
+            name = it.get("name") or addr
+            if it.get("kind") == "pairing":
+                tag = "需配对"
+            else:
+                tag = "未连接"
+            extra.append((f"{name}  [{tag}] {addr}", addr))
+        rows.extend(sorted(extra, key=lambda r: r[0]))
+        for it in self._discovered.values():
+            if it.get("address") in live:
+                it["connected"] = True
+
         self.device_combo.blockSignals(True)
         self.device_combo.clear()
-        for d in devices:
-            self.device_combo.addItem(d.title, d.serial)
-        self.device_combo.blockSignals(False)
+        for title, serial in rows:
+            self.device_combo.addItem(title, serial)
         if prev:
             idx = self.device_combo.findData(prev)
             if idx >= 0:
                 self.device_combo.setCurrentIndex(idx)
-        self._on_device_changed()
+        self.device_combo.blockSignals(False)
+
+        # 注意：这里不要再调 _on_device_changed()。
+        # 刷新只是重画列表，绝不能把用户手输在“地址”里的 IP 覆盖掉。
         for d in devices:
             if d.usable:
                 self._remember_device(d.serial)
         if devices:
             bad = [d for d in devices if not d.usable]
             msg = f"发现 {len(devices)} 台设备"
+            if extra:
+                msg += f"，另有 {len(extra)} 个扫描到的地址未连接"
             if bad:
                 msg += "；未授权/离线: " + "、".join(f"{d.serial}={d.state}" for d in bad)
             self.device_hint.setText(msg)
+        elif extra:
+            self.device_hint.setText("只扫到地址、还没连上：选中它再点「连接」；需要配对的先在上面填配对码")
         else:
-            self.device_hint.setText("没有检测到设备：USB 请开开发者模式与 USB 调试；无线请填 IP 或扫描")
+            self.device_hint.setText("没有检测到设备：USB 请开开发者模式与 USB 调试；无线请填 IP 或扫描"
+                                     "（扫到过又消失＝本机别的 adb 重启了服务，点「刷新」会自动重连）")
 
     # ============================================================ 无线
     def connect_wireless(self) -> None:
@@ -1708,10 +1759,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.append_log(msg or "(无输出)")
         if ok:
             self.cfg["wireless_host"] = host
+            addr = host if ":" in host else f"{host}:{self.port_spin.value()}"
+            self._prefer_serial = addr
             self.refresh_devices()
         else:
             QtWidgets.QMessageBox.warning(self, "连接失败",
-                                          msg + "\n\n确认同网、已开无线调试。")
+                                          msg + "\n\n确认同网、已开无线调试。"
+                                          "\nAndroid 11+ 的「无线调试」要先配对（配对码），"
+                                          "只填 IP 是连不上的。")
 
     def do_pair(self) -> None:
         addr = self.pair_addr.text().strip()
@@ -1724,10 +1779,50 @@ class MainWindow(QtWidgets.QMainWindow):
     def _after_pair(self, res) -> None:
         ok, msg = res
         self.append_log(msg or "(无输出)")
-        if ok:
+        if not ok:
+            QtWidgets.QMessageBox.warning(self, "配对失败", msg + "\n\n地址是手机弹窗里的 ip:端口"
+                                                          "（配对端口和连接端口不是一个），码是 6 位数字。")
+            return
+        self.append_log("配对成功，正在连接 …")
+        ip = self.pair_addr.text().strip().rsplit(":", 1)[0]
+
+        def work():
+            # 配对用的端口不能拿来连接，重新问一次 mdns 拿连接端口；
+            # 刚配对完设备可能还没广播，等两秒再问一次。
+            for attempt in range(2):
+                cands: list[str] = []
+                try:
+                    for it in adbkit.mdns_services():
+                        a = it.get("address", "")
+                        if a.startswith(ip + ":") and it.get("kind") == "connect" and a not in cands:
+                            cands.append(a)
+                except Exception:
+                    pass
+                for a in list(self._discovered):
+                    if a.startswith(ip + ":") and a not in cands:
+                        cands.append(a)
+                last = ""
+                for a in cands:
+                    ok2, msg2 = adbkit.connect_wireless(a)
+                    last = msg2
+                    if ok2:
+                        return a, True, msg2
+                if attempt == 0:
+                    time.sleep(2)
+            return "", False, last or "配对成功，但没找到它的连接端口，点「扫描局域网」再来一次"
+
+        def after(r):
+            addr, ok2, msg2 = r
+            self.append_log(f"配对后连接 {addr or ip} → {'已连接' if ok2 else msg2}")
+            if ok2:
+                self._prefer_serial = addr
+            else:
+                QtWidgets.QMessageBox.information(
+                    self, "已配对", "配对成功，但这台还没连上。\n点一次「扫描局域网」，"
+                                  "列表里会出现它（带 [未连接]），选中再点「连接」。")
             self.refresh_devices()
-        else:
-            QtWidgets.QMessageBox.warning(self, "配对失败", msg + "\n\n地址是手机弹窗里的 ip:端口。")
+
+        self._run(work, after)
 
     def scan_mdns(self) -> None:
         self.btn_scan.setEnabled(False)
@@ -1741,25 +1836,37 @@ class MainWindow(QtWidgets.QMainWindow):
             self.append_log("没扫到设备，确认同 Wi-Fi 且已开无线调试。")
             return
         for it in items:
+            it.setdefault("connected", False)
+            self._discovered[it["address"]] = it
             self.append_log(f"{it['kind']}: {it['address']}")
-        connects = [it for it in items if it["kind"] == "connect"]
         pairs = [it for it in items if it["kind"] == "pairing"]
-        if connects:
-            def work():
-                res = []
-                for it in connects:
-                    ok, msg = adbkit.connect_wireless(it["address"])
-                    res.append((it["address"], ok, msg))
-                return res
-
-            def after(res):
-                for addr, ok, msg in res:
-                    self.append_log(f"{addr} → {'已连接' if ok else '连不上'}")
-                self.refresh_devices()
-
-            self._run(work, after)
-        elif pairs:
+        if pairs:
             self.pair_addr.setText(pairs[0]["address"])
+            self.pair_code.setFocus()
+            self.append_log("这台要配对：在平板上「使用配对码配对设备」，把 6 位码填到上面再点配对")
+        todo = [it["address"] for it in items if it["kind"] == "connect"]
+        if not todo:
+            self.refresh_devices()
+            return
+
+        def work():
+            res = []
+            for addr in todo:
+                ok, msg = adbkit.connect_wireless(addr)
+                res.append((addr, ok, msg))
+            return res
+
+        def after(res):
+            for addr, ok, msg in res:
+                if ok:
+                    self.append_log(f"{addr} → 已连接")
+                else:
+                    self.append_log(f"{addr} → 连不上{(('：' + msg) if msg else '')}")
+                if addr in self._discovered:
+                    self._discovered[addr]["connected"] = ok
+            self.refresh_devices()
+
+        self._run(work, after)
 
     def usb_to_wireless(self) -> None:
         serial = self.current_serial()
