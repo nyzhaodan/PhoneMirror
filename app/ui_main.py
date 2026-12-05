@@ -36,21 +36,27 @@ def _left_button_down() -> bool:
 SIZE_ITEMS = [("原始", 0), ("2160", 2160), ("1920", 1920), ("1600", 1600),
               ("1440", 1440), ("1200", 1200), ("1080", 1080), ("720", 720)]
 FPS_ITEMS = [120, 90, 60, 30]
-BITRATES = ["40M", "30M", "20M", "12M", "8M", "4M", "2M"]
+BITRATES = ["100M", "60M", "50M", "40M", "30M", "20M", "12M", "8M", "4M", "2M"]
+CODECS = [("H.264（兼容性最好）", "h264"),
+          ("H.265 / HEVC（同码率更清晰）", "h265"),
+          ("AV1（仅新机型支持）", "av1")]
 WIDTH_ITEMS = [("自适应", "auto"), ("窄", "narrow"), ("中", "medium"),
                ("宽", "wide"), ("半屏", "half")]
 PRESETS = {
-    "极速（720p 60fps 4M）": (720, 60, "4M"),
-    "流畅（1080p 60fps 8M）": (1080, 60, "8M"),
-    "高清（1080p 90fps 20M）": (1080, 90, "20M"),
-    "锐利（1440p 60fps 20M）": (1440, 60, "20M"),
-    "平板·1200p（60fps 12M）": (1200, 60, "12M"),
-    "平板·1600p（60fps 20M）": (1600, 60, "20M"),
-    "机顶盒·1080p（60fps 12M）": (1080, 60, "12M"),
-    "机顶盒·4K（2160p 30fps 30M）": (2160, 30, "30M"),
-    "桌面·1080p（1920×1080 60fps 20M）": (1080, 60, "20M"),
-    "桌面·1440p（2560×1440 60fps 30M）": (1440, 60, "30M"),
-    "电视机·720p（60fps 4M）": (720, 60, "4M"),
+    "极速（720p 60fps 4M）": (720, 60, "4M", "h264"),
+    "流畅（1080p 60fps 8M）": (1080, 60, "8M", "h264"),
+    "高清（1080p 90fps 20M）": (1080, 90, "20M", "h264"),
+    "H.265 均衡（1080p 60fps 8M）": (1080, 60, "8M", "h265"),
+    "锐利（1440p 60fps 20M）": (1440, 60, "20M", "h264"),
+    "超清（1440p 60fps 40M H.265）": (1440, 60, "40M", "h265"),
+    "4K 极清（2160p 30fps 60M H.265）": (2160, 30, "60M", "h265"),
+    "平板·1200p（60fps 12M）": (1200, 60, "12M", "h264"),
+    "平板·1600p（60fps 20M）": (1600, 60, "20M", "h264"),
+    "机顶盒·1080p（60fps 12M）": (1080, 60, "12M", "h264"),
+    "机顶盒·4K（2160p 30fps 30M）": (2160, 30, "30M", "h264"),
+    "桌面·1080p（1920×1080 60fps 20M）": (1080, 60, "20M", "h264"),
+    "桌面·1440p（2560×1440 60fps 30M）": (1440, 60, "30M", "h264"),
+    "电视机·720p（60fps 4M）": (720, 60, "4M", "h264"),
     "自定义": None,
 }
 
@@ -354,10 +360,42 @@ class ControlBar(QtWidgets.QWidget):
         btn.style().polish(btn)
 
 
-class QualityPopup(QtWidgets.QDialog):
-    """画质设置小窗：选预设或直接改分辨率 / 帧率 / 码率，确认后重启投屏。"""
+def quality_warning(size: int, fps: int, bitrate: str, codec: str) -> str:
+    """按当前选择提示可能遇到的问题；没有风险就返回空串。"""
+    tips = []
+    try:
+        mb = int(str(bitrate).rstrip("Mm"))
+    except Exception:
+        mb = 0
+    if size >= 2160:
+        tips.append("4K 要求手机硬件编码器支持，负载和发热都高，老机型可能黑屏"
+                    "或只出 1080p")
+    elif size >= 1440:
+        tips.append("2K 以上对手机编码器压力大，无线传容易掉帧")
+    if mb >= 40:
+        tips.append(f"{mb}M 码率需要 USB 3.0 有线或 5GHz / Wi-Fi 6，"
+                    "2.4G 无线基本会卡顿、花屏")
+    if fps >= 90:
+        tips.append("90 / 120fps 只有部分机型支持，不支持的会自动压到 60fps")
+    if codec == "h265":
+        tips.append("H.265 要 Android 5.0+ 且带硬编，不支持会黑屏，改回 H.264 即可")
+    elif codec == "av1":
+        tips.append("AV1 只有较新机型（骁龙 8 系 / 部分天玑）支持，"
+                    "多数设备选了会启动失败")
+    return "；".join(tips)
 
-    applied = Signal(str, int, int, str)   # 预设名, 高度, 帧率, 码率
+
+def parse_mb(bitrate: str) -> int:
+    try:
+        return int(str(bitrate).rstrip("Mm"))
+    except Exception:
+        return 0
+
+
+class QualityPopup(QtWidgets.QDialog):
+    """画质设置小窗：预设或直接改分辨率 / 帧率 / 码率 / 编码器。"""
+
+    applied = Signal(str, int, int, str, str)   # 预设名, 高度, 帧率, 码率, 编码器
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -393,6 +431,18 @@ class QualityPopup(QtWidgets.QDialog):
             self.cmb_br.addItem(br, br)
         lay.addWidget(self.cmb_br, 2, 1)
 
+        lay.addWidget(QtWidgets.QLabel("编码器"), 2, 2)
+        self.cmb_codec = QtWidgets.QComboBox()
+        for text, value in CODECS:
+            self.cmb_codec.addItem(text, value)
+        lay.addWidget(self.cmb_codec, 2, 3)
+
+        self.warn = QtWidgets.QLabel()
+        self.warn.setObjectName("hint")
+        self.warn.setWordWrap(True)
+        self.warn.setMinimumHeight(32)
+        lay.addWidget(self.warn, 3, 0, 1, 4)
+
         row = QtWidgets.QHBoxLayout()
         self.btn_ok = QtWidgets.QPushButton("应用")
         self.btn_ok.setObjectName("primary")
@@ -402,42 +452,45 @@ class QualityPopup(QtWidgets.QDialog):
         row.addStretch(1)
         row.addWidget(self.btn_no)
         row.addWidget(self.btn_ok)
-        lay.addLayout(row, 3, 0, 1, 4)
+        lay.addLayout(row, 4, 0, 1, 4)
 
         self.preset.currentIndexChanged.connect(self._on_preset)
-        for w in (self.cmb_size, self.cmb_fps, self.cmb_br):
+        for w in (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
             w.currentIndexChanged.connect(self._on_manual)
-        self.setFixedWidth(330)
+        self.setFixedWidth(400)
 
-    def load(self, preset_name: str, size: int, fps: int, bitrate: str) -> None:
-        for w in (self.preset, self.cmb_size, self.cmb_fps, self.cmb_br):
+    def load(self, preset_name: str, size: int, fps: int, bitrate: str,
+             codec: str = "h264") -> None:
+        for w in (self.preset, self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
             w.blockSignals(True)
         idx = self.preset.findText(preset_name)
         self.preset.setCurrentIndex(idx if idx >= 0 else self.preset.count() - 1)
+        self._fill(size, fps, bitrate, codec)
+        for w in (self.preset, self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
+            w.blockSignals(False)
+        self._refresh_warn()
+
+    def _fill(self, size: int, fps: int, bitrate: str, codec: str) -> None:
         i = self.cmb_size.findData(size)
         self.cmb_size.setCurrentIndex(i if i >= 0 else 0)
         i = self.cmb_fps.findData(fps)
         self.cmb_fps.setCurrentIndex(i if i >= 0 else 2)
         i = self.cmb_br.findData(bitrate)
         self.cmb_br.setCurrentIndex(i if i >= 0 else 0)
-        for w in (self.preset, self.cmb_size, self.cmb_fps, self.cmb_br):
-            w.blockSignals(False)
+        i = self.cmb_codec.findData(codec)
+        self.cmb_codec.setCurrentIndex(i if i >= 0 else 0)
 
     def _on_preset(self, index: int) -> None:
         spec = PRESETS.get(self.preset.itemText(index))
         if not spec:
             return
-        size, fps, bitrate = spec
-        for w in (self.cmb_size, self.cmb_fps, self.cmb_br):
+        size, fps, bitrate, codec = spec
+        for w in (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
             w.blockSignals(True)
-        i = self.cmb_size.findData(size)
-        self.cmb_size.setCurrentIndex(i if i >= 0 else 0)
-        i = self.cmb_fps.findData(fps)
-        self.cmb_fps.setCurrentIndex(i if i >= 0 else 2)
-        i = self.cmb_br.findData(bitrate)
-        self.cmb_br.setCurrentIndex(i if i >= 0 else 0)
-        for w in (self.cmb_size, self.cmb_fps, self.cmb_br):
+        self._fill(size, fps, bitrate, codec)
+        for w in (self.cmb_size, self.cmb_fps, self.cmb_br, self.cmb_codec):
             w.blockSignals(False)
+        self._refresh_warn()
 
     def _on_manual(self, _index: int) -> None:
         if self.preset.currentText() != "自定义":
@@ -445,11 +498,20 @@ class QualityPopup(QtWidgets.QDialog):
             i = self.preset.findText("自定义")
             self.preset.setCurrentIndex(i if i >= 0 else 0)
             self.preset.blockSignals(False)
+        self._refresh_warn()
+
+    def _refresh_warn(self) -> None:
+        text = quality_warning(int(self.cmb_size.currentData() or 0),
+                               int(self.cmb_fps.currentData() or 60),
+                               str(self.cmb_br.currentData() or "8M"),
+                               str(self.cmb_codec.currentData() or "h264"))
+        self.warn.setText(("注意：" + text) if text else "")
 
     def _ok(self) -> None:
         self.applied.emit(self.preset.currentText(), int(self.cmb_size.currentData() or 0),
                           int(self.cmb_fps.currentData() or 60),
-                          str(self.cmb_br.currentData() or "8M"))
+                          str(self.cmb_br.currentData() or "8M"),
+                          str(self.cmb_codec.currentData() or "h264"))
         self.accept()
 
 
@@ -543,9 +605,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._kill_stale_scrcpy()
         if self.pro:
-            self.append_log("完整功能已开通，感谢赞赏。")
+            self.append_log("完整功能已开通。")
         elif self.trial.get("expired"):
-            self.append_log("试用已结束：现在只能手机镜像 + 720p 以内，点右上角可开通完整功能。")
+            self.append_log("试用已结束：当前为基础档（1080p 以内、20M、H.264）。")
         else:
             self.append_log(f"试用中，还剩 {self.trial['days_left']:.1f} 天。")
 
@@ -639,10 +701,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def _wire_live(self) -> None:
         """设置项一改就生效，不用手动断开再投。"""
         for w, name in ((self.size_combo, "分辨率"), (self.fps_combo, "帧率"),
-                        (self.bitrate_combo, "码率"), (self.audio_combo, "声音"),
+                        (self.bitrate_combo, "码率"), (self.codec_combo, "编码器"),
+                        (self.audio_combo, "声音"),
                         (self.control_combo, "控制方式"), (self.camera_combo, "摄像头方向"),
                         (self.mode_combo, "投屏模式")):
             w.currentIndexChanged.connect(lambda _i=0, n=name: self._live_apply(n))
+        for w in (self.size_combo, self.fps_combo, self.bitrate_combo, self.codec_combo):
+            w.currentIndexChanged.connect(self._update_quality_warn)
+        self._update_quality_warn()
         for w, name in ((self.chk_awake, "保持唤醒"), (self.chk_screenoff, "投屏熄屏"),
                         (self.chk_touches, "显示触摸点"), (self.chk_record, "录屏")):
             w.toggled.connect(lambda _c=False, n=name: self._live_apply(n))
@@ -867,6 +933,17 @@ class MainWindow(QtWidgets.QMainWindow):
         ql.addWidget(self.fps_combo, 1, 3)
         ql.addWidget(QtWidgets.QLabel("码率"), 2, 0)
         ql.addWidget(self.bitrate_combo, 2, 1)
+
+        self.codec_combo = QtWidgets.QComboBox()
+        for text, value in CODECS:
+            self.codec_combo.addItem(text, value)
+        ql.addWidget(QtWidgets.QLabel("编码器"), 2, 2)
+        ql.addWidget(self.codec_combo, 2, 3)
+
+        self.quality_warn = QtWidgets.QLabel()
+        self.quality_warn.setObjectName("hint")
+        self.quality_warn.setWordWrap(True)
+        ql.addWidget(self.quality_warn, 3, 0, 1, 4)
         lay.addWidget(gb)
 
         gb2 = QtWidgets.QGroupBox("行为")
@@ -1182,30 +1259,30 @@ class MainWindow(QtWidgets.QMainWindow):
         hist.insert(0, {"serial": serial, "label": label})
         self.cfg["history"] = hist[:8]
 
-    # ============================================================ 授权 / 赞赏
+    # ============================================================ 授权 / 支持页
     def _refresh_pro(self) -> None:
         if getattr(self, "btn_pro", None) is None:
             return
         if self.pro:
-            self.btn_pro.setText("已开通完整功能")
-            self.btn_pro.setEnabled(False)
+            self.btn_pro.setText("已开通 · 支持页")
+            self.btn_pro.setEnabled(True)
         elif self.trial.get("expired"):
-            self.btn_pro.setText("试用已结束 · 20元开通")
+            self.btn_pro.setText("完整功能")
         else:
-            self.btn_pro.setText(f"试用中 剩 {self.trial['days_left']:.1f} 天 · 20元开通")
+            self.btn_pro.setText(f"试用中 剩 {self.trial['days_left']:.1f} 天")
 
     def _need_pro(self, what: str) -> bool:
-        """需要完整功能时给提示并给一个去开通的入口。"""
+        """需要完整档时给提示，并留一个去开通的入口。"""
         if self.pro:
             return True
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle("完整功能")
         box.setIcon(QtWidgets.QMessageBox.Info)
-        box.setText(f"{what} 属于完整功能。\n\n"
-                    "赞赏 20 元即可永久开通：手机/平板/机顶盒/桌面模式、高清分辨率、"
-                    "装应用到设备、文件互传、录屏等。\n"
+        box.setText(f"{what} 属于完整档。\n\n"
+                    "完整档包含：平板 / 机顶盒 / 桌面 / 外接屏 / 摄像头 / OTG 模式、"
+                    "4K 与 H.265 / AV1 编码、100M 码率、装应用到设备、文件互传、录屏等。\n"
                     f"试用还剩 {self.trial['days_left']:.1f} 天。")
-        btn_open = box.addButton("去开通", QtWidgets.QMessageBox.AcceptRole)
+        btn_open = box.addButton("查看支持页", QtWidgets.QMessageBox.AcceptRole)
         box.addButton("先用基础功能", QtWidgets.QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is btn_open:
@@ -1254,21 +1331,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pro = lic.is_pro()
         self.trial = lic.trial_state()
         dlg = QtWidgets.QDialog(self)
-        dlg.setWindowTitle("开通完整功能")
-        dlg.setMinimumWidth(470)
+        dlg.setWindowTitle("支持作者")
+        dlg.setMinimumWidth(500)
         lay = QtWidgets.QVBoxLayout(dlg)
         lay.setContentsMargins(16, 14, 16, 12)
         lay.setSpacing(8)
 
-        ttl = QtWidgets.QLabel(f"<h3>赞赏 {lic.PRICE} 元，开通全部功能</h3>")
+        ttl = QtWidgets.QLabel("<h3>支持作者 · 完整功能</h3>")
         lay.addWidget(ttl)
 
         if self.pro:
-            status = "已开通，感谢支持。"
+            status = "完整功能已开通，感谢支持。"
         elif self.trial.get("expired"):
-            status = "试用已结束，现在只能使用基础投屏（手机镜像、720p 以内）。"
+            status = ("当前为基础档：手机镜像、1080p 以内、20M 码率、H.264。"
+                      "下面扫码支持作者后获取开通码。")
         else:
-            status = f"试用中，还剩 {self.trial['days_left']:.1f} 天，到期后只能使用基础投屏。"
+            status = (f"试用中，还剩 {self.trial['days_left']:.1f} 天；"
+                      "到期后回落基础档。下面扫码支持作者可获取开通码。")
         lab_status = QtWidgets.QLabel(status)
         lab_status.setObjectName("hint")
         lab_status.setWordWrap(True)
@@ -1277,16 +1356,16 @@ class MainWindow(QtWidgets.QMainWindow):
         qr_row = QtWidgets.QHBoxLayout()
         qr_row.setSpacing(18)
         qr_row.addStretch(1)
-        qr_row.addWidget(self._qr_block(self._reward_pixmap(), "① 扫码赞赏 20 元"))
-        qr_row.addWidget(self._qr_block(self._wechat_pixmap(), "② 加微信，发截图 + 机器码"))
+        qr_row.addWidget(self._qr_block(self._reward_pixmap(), "① 扫码支持 20 元"))
+        qr_row.addWidget(self._qr_block(self._wechat_pixmap(), "② 加作者微信"))
         qr_row.addStretch(1)
         lay.addLayout(qr_row)
 
         guide = QtWidgets.QLabel(
-            "步骤：① 扫码赞赏 20 元（微信赞赏时截图留存）\n"
-            "② 复制下面的机器码，加作者微信，把赞赏截图和机器码一起发过去\n"
-            "③ 作者核对后回你一个 8 位开通码，粘到输入框点激活\n"
-            f"邮箱也可以用：{version.__email__}　一台电脑一个码，换电脑要重新获取。")
+            "步骤：① 扫码支持 20 元并截图留存\n"
+            "② 复制下面的机器码，加作者微信，把截图 + 机器码一起发过去\n"
+            "③ 收到 8 位开通码后粘到输入框点激活\n"
+            f"也可以用邮箱：{version.__email__}　一台电脑一个码。")
         guide.setObjectName("hint")
         guide.setWordWrap(True)
         lay.addWidget(guide)
@@ -1324,8 +1403,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if lic.activate(code):
                 self.pro = True
                 self._refresh_pro()
-                self.append_log("已开通完整功能，感谢赞赏")
-                QtWidgets.QMessageBox.information(dlg, "成功", "已开通完整功能，感谢支持。")
+                self._update_quality_warn()
+                self.append_log("完整功能已开通")
+                QtWidgets.QMessageBox.information(dlg, "成功", "完整功能已开通。")
                 dlg.accept()
             else:
                 QtWidgets.QMessageBox.warning(
@@ -1334,19 +1414,29 @@ class MainWindow(QtWidgets.QMainWindow):
 
         btn_act.clicked.connect(do_activate)
 
+        links = QtWidgets.QLabel(
+            f"<p style='margin:0'>CNB 仓库：<a href='{version.__repo_cnb__}'>"
+            f"{version.__repo_cnb__}</a><br>"
+            f"CNB 主页：<a href='{version.__site_cnb__}'>{version.__site_cnb__}</a><br>"
+            f"GitHub 仓库：<a href='{version.__repo_github__}'>"
+            f"{version.__repo_github__}</a><br>"
+            f"GitHub 主页：<a href='{version.__site_github__}'>"
+            f"{version.__site_github__}</a></p>")
+        links.setObjectName("hint")
+        links.setWordWrap(True)
+        links.setTextFormat(Qt.RichText)
+        links.setOpenExternalLinks(True)
+        links.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        lay.addWidget(links)
+
         row3 = QtWidgets.QHBoxLayout()
-        btn_home = QtWidgets.QPushButton("打开我的 CNB 主页")
-        btn_home.setToolTip("主页上有赞赏码和联系方式")
-        btn_home.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(
-            QtCore.QUrl(version.__homepage__)))
-        row3.addWidget(btn_home)
-        row3.addStretch(1)
         btn_mail = QtWidgets.QPushButton("复制邮箱")
         btn_mail.clicked.connect(lambda: (
             QtWidgets.QApplication.clipboard().setText(version.__email__),
             self.append_log(f"已复制邮箱：{version.__email__}")))
         btn_close = QtWidgets.QPushButton("关闭")
         btn_close.clicked.connect(dlg.reject)
+        row3.addStretch(1)
         row3.addWidget(btn_mail)
         row3.addWidget(btn_close)
         lay.addLayout(row3)
@@ -1357,7 +1447,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.pro:
             return "已开通（完整功能）"
         if self.trial.get("expired"):
-            return "试用已结束（当前为基础功能）"
+            return "基础档（试用已结束）"
         return f"试用中（剩 {self.trial['days_left']:.1f} 天）"
 
     def show_about(self) -> None:
@@ -1377,15 +1467,18 @@ class MainWindow(QtWidgets.QMainWindow):
 
         body = QtWidgets.QLabel(
             "<p>Windows 上的安卓投屏与反控工具：USB / 无线、自动识别手机/平板/机顶盒、"
-            "贴靠成屏幕一部分、多设备同时投屏、APK 安装、文件互传、截图录屏。</p>"
+            "贴靠成屏幕一部分、多设备同时投屏、最高 4K 与 H.265 / AV1 编码、"
+            "APK 安装、文件互传、截图录屏。</p>"
             f"<p>内核：scrcpy（{scv}）+ adb，界面 Qt for Python。</p>"
             f"<p>作者：{version.__author__}</p>"
-            "<p>项目主页："
-            f"<a href='{version.__homepage__}'>{version.__homepage__}</a><br>"
-            "更新下载："
-            f"<a href='{version.__releases__}'>{version.__releases__}</a><br>"
+            "<p>"
+            f"CNB 源码：<a href='{version.__repo_cnb__}'>{version.__repo_cnb__}</a><br>"
+            f"CNB 主页：<a href='{version.__site_cnb__}'>{version.__site_cnb__}</a><br>"
+            f"GitHub 源码：<a href='{version.__repo_github__}'>{version.__repo_github__}</a><br>"
+            f"GitHub 主页：<a href='{version.__site_github__}'>{version.__site_github__}</a><br>"
+            f"更新下载：<a href='{version.__releases__}'>{version.__releases__}</a><br>"
             f"联系邮箱：<a href='mailto:{version.__email__}'>{version.__email__}</a></p>"
-            f"<p>授权状态：{self._lic_text()}　赞赏 20 元可永久开通全部功能。</p>"
+            f"<p>当前状态：{self._lic_text()}（点右上角按钮可查看支持页）</p>"
             "<p>开源许可：本项目 MIT；scrcpy / adb 为 Apache-2.0；Qt for Python 为 LGPL v3。"
             "完整第三方声明见安装目录 THIRD_PARTY_NOTICES.md。</p>")
         body.setWordWrap(True)
@@ -1558,6 +1651,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fps_combo.setCurrentIndex(idx if idx >= 0 else 2)
         idx = self.bitrate_combo.findData(c.get("bitrate", "8M"))
         self.bitrate_combo.setCurrentIndex(max(0, idx))
+        idx = self.codec_combo.findData(c.get("codec", "h264"))
+        self.codec_combo.setCurrentIndex(max(0, idx))
 
         control = "uhid" if c.get("hw_input") else ("sdk" if c.get("control", True) else "none")
         for i in range(self.control_combo.count()):
@@ -1598,6 +1693,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "max_size": self.size_combo.currentData(),
             "max_fps": self.fps_combo.currentData(),
             "bitrate": self.bitrate_combo.currentData(),
+            "codec": self.codec_combo.currentData() or "h264",
             "start_app": self.app_edit.text().strip(),
             "stay_awake": self.chk_awake.isChecked(),
             "turn_screen_off": self.chk_screenoff.isChecked(),
@@ -1907,16 +2003,45 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_preset_changed(self, index: int) -> None:
         preset = PRESETS.get(self.preset_combo.itemText(index))
         editable = preset is None
-        for w in (self.size_combo, self.fps_combo, self.bitrate_combo):
+        for w in (self.size_combo, self.fps_combo, self.bitrate_combo, self.codec_combo):
             w.setEnabled(editable)
         if preset:
-            size, fps, br = preset
+            size, fps, br, codec = preset
             idx = self.size_combo.findData(size)
             self.size_combo.setCurrentIndex(idx if idx >= 0 else 0)
             idx = self.fps_combo.findData(fps)
             self.fps_combo.setCurrentIndex(idx if idx >= 0 else 0)
             idx = self.bitrate_combo.findData(br)
             self.bitrate_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            idx = self.codec_combo.findData(codec)
+            self.codec_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._update_quality_warn()
+
+    def _update_quality_warn(self, *_a) -> None:
+        """设置区里实时提示当前选择可能遇到的兼容性 / 带宽问题。"""
+        if getattr(self, "quality_warn", None) is None:
+            return
+        size = int(self.size_combo.currentData() or 0)
+        fps = int(self.fps_combo.currentData() or 60)
+        br = str(self.bitrate_combo.currentData() or "8M")
+        codec = str(self.codec_combo.currentData() or "h264")
+        parts = []
+        if not self.pro:
+            over = []
+            if size and size > lic.FREE_SIZE:
+                over.append(f"分辨率超过 {lic.FREE_SIZE}p")
+            if parse_mb(br) > lic.FREE_BITRATE_MAX:
+                over.append(f"码率超过 {lic.FREE_BITRATE_MAX}M")
+            if codec != lic.FREE_CODEC:
+                over.append("编码器超出基础档")
+            if over:
+                parts.append("、".join(over)
+                             + f"，开始投屏时会自动降到 {lic.FREE_SIZE}p / "
+                               f"{lic.FREE_BITRATE_MAX}M / H.264")
+        tip = quality_warning(size, fps, br, codec)
+        if tip:
+            parts.append("注意：" + tip)
+        self.quality_warn.setText("\n".join(parts))
 
     def _read_options(self) -> engine.Options:
         mode = self.mode_combo.currentData()
@@ -1928,6 +2053,7 @@ class MainWindow(QtWidgets.QMainWindow):
             max_size=int(self.size_combo.currentData() or 0),
             max_fps=int(self.fps_combo.currentData() or 60),
             bitrate=self.bitrate_combo.currentData() or "8M",
+            codec=self.codec_combo.currentData() or "h264",
             audio=bool(self.audio_combo.currentData()),
             virtual_display=(mode == "virtual"),
             desktop=(mode == "desktop"),
@@ -1948,10 +2074,12 @@ class MainWindow(QtWidgets.QMainWindow):
             show_touches=self.chk_touches.isChecked(),
             display_orientation=int(self.cfg.get("display_orientation", 0) or 0),
         )
-        if not self.pro:      # 基础功能：只给手机镜像 + 720p 以内 + 8M 码率
+        if not self.pro:      # 基础档：1080p 以内 + 20M 以内 + H.264
             o.max_size = min(o.max_size or lic.FREE_SIZE, lic.FREE_SIZE)
             o.max_fps = min(o.max_fps, 60)
-            o.bitrate = lic.FREE_BITRATE
+            if parse_mb(o.bitrate) > lic.FREE_BITRATE_MAX:
+                o.bitrate = lic.FREE_BITRATE
+            o.codec = lic.FREE_CODEC
             o.virtual_display = False
             o.desktop = False
             o.display_id = 0
@@ -1988,7 +2116,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
             if self.chk_record.isChecked():
                 self.chk_record.setChecked(False)
-                self.append_log("录屏属于完整功能，这次先关掉；需要就点右上角「开通」。")
+                self.append_log("录屏属于完整档，这次先关掉。")
         if mode == "desktop" and not self.cfg.get("desktop_notice"):
             QtWidgets.QMessageBox.information(
                 self, "桌面模式",
@@ -2632,7 +2760,8 @@ class MainWindow(QtWidgets.QMainWindow):
         pop.load(self.preset_combo.currentText(),
                  int(self.size_combo.currentData() or 0),
                  int(self.fps_combo.currentData() or 60),
-                 str(self.bitrate_combo.currentData() or "8M"))
+                 str(self.bitrate_combo.currentData() or "8M"),
+                 str(self.codec_combo.currentData() or "h264"))
         pop.adjustSize()
         w, h = pop.width(), pop.height()
         if self._bar_rect:                 # 有按键条就贴着它弹
@@ -2654,8 +2783,11 @@ class MainWindow(QtWidgets.QMainWindow):
         pop.move(int(x), int(y))
         pop.exec()
 
-    def _apply_quality(self, preset_name: str, size: int, fps: int, bitrate: str) -> None:
-        for w in (self.preset_combo, self.size_combo, self.fps_combo, self.bitrate_combo):
+    def _apply_quality(self, preset_name: str, size: int, fps: int, bitrate: str,
+                       codec: str = "h264") -> None:
+        widgets = (self.preset_combo, self.size_combo, self.fps_combo,
+                   self.bitrate_combo, self.codec_combo)
+        for w in widgets:
             w.blockSignals(True)
         idx = self.preset_combo.findText(preset_name)
         if idx < 0:                       # 「自定义」没有同名项时按实际数值写回
@@ -2671,9 +2803,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fps_combo.setCurrentIndex(idx if idx >= 0 else 2)
         idx = self.bitrate_combo.findData(bitrate)
         self.bitrate_combo.setCurrentIndex(max(0, idx))
-        for w in (self.preset_combo, self.size_combo, self.fps_combo, self.bitrate_combo):
+        idx = self.codec_combo.findData(codec)
+        self.codec_combo.setCurrentIndex(max(0, idx))
+        for w in widgets:
             w.blockSignals(False)
-        self.append_log(f"画质：{self.size_combo.currentText()} / {fps}fps / {bitrate}")
+        self._update_quality_warn()
+        self.append_log(f"画质：{self.size_combo.currentText()} / {fps}fps / {bitrate} / "
+                        f"{self.codec_combo.currentText()}")
         self._live_apply("画质")
 
     # ---------------------------------------------------------- 全屏

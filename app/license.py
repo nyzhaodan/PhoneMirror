@@ -1,7 +1,7 @@
-"""离线授权：机器码 + 开通码。试用 3 天，之后只留基础功能。
+"""离线授权：机器码 + 开通码。首次运行给 3 天完整档试用，之后回落到基础档。
 
-说明：这是「赞赏后开通」的轻量方案，没有服务器，校验在本机做。
-机器码由系统 MachineGuid + 用户名算出，换电脑会变；开通码由作者用 keygen.py 生成。
+说明：本机校验，不需要服务器。机器码由系统 MachineGuid + 用户名算出，
+换电脑会变；开通码由作者用 keygen.py 生成。
 """
 from __future__ import annotations
 
@@ -19,8 +19,11 @@ SECRET = b"huoxingciwei-sponsor-2026-12"
 TRIAL_DAYS = 3
 PRICE = 20
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-FREE_SIZE = 720
-FREE_BITRATE = "8M"
+# 基础档上限（未开通时自动收敛到这些值）
+FREE_SIZE = 1080
+FREE_BITRATE_MAX = 20          # 单位 M
+FREE_BITRATE = "20M"
+FREE_CODEC = "h264"
 
 
 def _machine_guid() -> str:
