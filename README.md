@@ -69,9 +69,12 @@ Windows 上的安卓投屏 + 反控工具。基于 scrcpy 内核，Python + Qt �
 
 ## 版本与发布
 
-- 发布页：https://cnb.cool/huoxingciwei/aiexe/-/releases
-- 源码仓库：https://cnb.cool/huoxingciwei/aiexe
+- 国内发布页（CNB）：https://cnb.cool/huoxingciwei/aiexe/-/releases
+- 国内源码仓库（CNB）：https://cnb.cool/huoxingciwei/aiexe
+- GitHub 发布页：https://github.com/nyzhaodan/PhoneMirror/releases
+- GitHub 源码仓库：https://github.com/nyzhaodan/PhoneMirror
 - 更新记录：见同目录 `CHANGELOG.md`（每次 `python build.py` 自动追加一条）。
+- 两个平台的安装包内容一样，只是 GitHub 上的附件用英文文件名（`PhoneMirror_版本号_portable.zip` / `PhoneMirror_版本号_setup.exe`）。
 
 ## 目录
 
