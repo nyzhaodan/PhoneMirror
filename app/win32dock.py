@@ -105,8 +105,56 @@ user32.MonitorFromWindow.argtypes = [HWND, wt.DWORD]
 user32.MonitorFromWindow.restype = wt.HANDLE
 user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(MONITORINFO)]
 user32.GetMonitorInfoW.restype = wt.BOOL
+user32.GetWindowRect.argtypes = [HWND, ctypes.POINTER(RECT)]
+user32.GetWindowRect.restype = wt.BOOL
+user32.IsWindowVisible.argtypes = [HWND]
+user32.IsWindowVisible.restype = wt.BOOL
+user32.LoadCursorW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+user32.LoadCursorW.restype = wt.HANDLE
+user32.SetCursor.argtypes = [wt.HANDLE]
+user32.SetCursor.restype = wt.HANDLE
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+user32.GetCursorPos.restype = wt.BOOL
+user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+user32.SetCursorPos.restype = wt.BOOL
+IDC_ARROW = 32512
+
 shell32.SHAppBarMessage.argtypes = [wt.DWORD, ctypes.POINTER(APPBARDATA)]
 shell32.SHAppBarMessage.restype = ctypes.c_size_t
+
+
+class CURSORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD),
+                ("hCursor", wt.HANDLE), ("ptScreenPos", wt.POINT)]
+
+
+user32.GetCursorInfo.argtypes = [ctypes.POINTER(CURSORINFO)]
+user32.ShowCursor.argtypes = [wt.BOOL]
+user32.ShowCursor.restype = ctypes.c_int
+CURSOR_SHOWING = 0x00000001
+
+
+def refresh_cursor() -> None:
+    """把系统光标恢复成可见，并原地重设一次。
+
+    分层 / 覆盖窗口频繁重排时，DWM 会在硬件光标和软件光标之间来回切，
+    表现为光标图像"冻"在屏幕上一个位置、实际鼠标还在动，一两秒后才恢复。
+    另外被投屏窗口（SDL）带走的隐藏计数也在这里兜回来。
+    """
+    try:
+        ci = CURSORINFO()
+        ci.cbSize = ctypes.sizeof(CURSORINFO)
+        user32.GetCursorInfo(ctypes.byref(ci))
+        if not (ci.flags & CURSOR_SHOWING):
+            for _ in range(16):
+                if user32.ShowCursor(True) >= 0:
+                    break
+        user32.SetCursor(user32.LoadCursorW(None, IDC_ARROW))
+        pt = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetCursorPos(pt.x, pt.y)
+    except Exception:
+        pass
 
 
 def _text(hwnd: int) -> str:
@@ -231,18 +279,28 @@ def hidden_host() -> int:
 
 def place(hwnd: int, rect: tuple[int, int, int, int], topmost: bool = True,
           no_raise: bool = False) -> None:
-    """no_raise=True 时只改位置和大小，不动层级（非置顶窗口就不会每次跳到最前）。"""
+    """no_raise=True 时只改位置和大小，不动层级（非置顶窗口就不会每次跳到最前）。
+
+    位置、大小都没变且窗口已经可见时直接跳过：2 秒一次的纠偏定时器如果每次都
+    真去 SetWindowPos + SWP_SHOWWINDOW，会让 DWM 反复切换光标合成方式，
+    鼠标指针就会卡在屏幕上一两秒。
+    """
     left, top, right, bottom = rect
+    w, h = max(1, right - left), max(1, bottom - top)
+    try:
+        r = RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        if ((r.left, r.top, r.right - r.left, r.bottom - r.top) == (left, top, w, h)
+                and user32.IsWindowVisible(hwnd)):
+            return
+    except Exception:
+        pass
     flags = SWP_NOACTIVATE | SWP_SHOWWINDOW
     after = HWND_TOPMOST if topmost else HWND_NOTOPMOST
     if no_raise:
         after = 0
         flags |= 0x0004   # SWP_NOZORDER
-    user32.SetWindowPos(
-        hwnd, after,
-        left, top, max(1, right - left), max(1, bottom - top),
-        flags,
-    )
+    user32.SetWindowPos(hwnd, after, left, top, w, h, flags)
 
 
 def raise_window(hwnd: int) -> None:

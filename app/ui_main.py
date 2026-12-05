@@ -2229,6 +2229,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._freeze_hide()
                 return
             win32dock.strip_frame(hwnd)
+            win32dock.refresh_cursor()
             if fill:
                 self._layout_fullscreen(serial)
             else:
@@ -2321,28 +2322,38 @@ class MainWindow(QtWidgets.QMainWindow):
             self._ghost = Ghost()
 
     def _show_bars(self, visible: bool) -> None:
+        visible = bool(visible)
         for w in (self._bar, self._grip):
-            if w:
+            if w and w.isVisible() != visible:
                 w.setVisible(visible)
         if not visible:
             for w in self._rz.values():
-                w.hide()
+                if w.isVisible():
+                    w.hide()
 
     def _place(self, widget, rect_phys, visible=True, raise_it=True) -> None:
         if widget is None:
             return
         if not rect_phys:
-            widget.hide()
+            if widget.isVisible():
+                widget.hide()
             return
         dpr = self._dpr()
         x, y, r, b = rect_phys
-        widget.setGeometry(int(round(x / dpr)), int(round(y / dpr)),
+        geo = QtCore.QRect(int(round(x / dpr)), int(round(y / dpr)),
                            max(1, int(round((r - x) / dpr))),
                            max(1, int(round((b - y) / dpr))))
+        # 几何没变、本来就显示着就别再 setGeometry / show / raise：
+        # 这些覆盖窗口反复重排会让鼠标指针在屏幕上"冻"住一两秒
+        if widget.geometry() == geo and widget.isVisible() == bool(visible):
+            return
+        widget.setGeometry(geo)
         if visible:
             widget.show()
             if raise_it:
                 widget.raise_()
+        else:
+            widget.hide()
 
     # ---------------------------------------------------------- 浮层层级
     def _overlay_widgets(self) -> list:
@@ -2356,8 +2367,16 @@ class MainWindow(QtWidgets.QMainWindow):
         return [w for w in ws if w is not None]
 
     def _overlay_top(self, on: bool) -> None:
-        """只有吸附和全屏才把按键条/拉伸条置顶；窗口模式当普通窗口，不抢前台。"""
-        self._overlay_on = bool(on)
+        """只有吸附和全屏才把按键条/拉伸条置顶；窗口模式当普通窗口，不抢前台。
+
+        改 WindowStaysOnTopHint 会让 Qt 销毁并重建原生窗口，切功能时反复重建
+        会让 DWM 切光标合成方式、鼠标指针卡在屏幕上一两秒，所以标志没变就直接跳过。
+        """
+        on = bool(on)
+        self._overlay_on = on
+        if getattr(self, "_overlay_flag", None) == on:
+            return
+        self._overlay_flag = on
         for w in self._overlay_widgets():
             vis = w.isVisible()
             geo = w.geometry()
@@ -2523,6 +2542,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.dock = None
         self.docked_serial = ""
         self._bar_rect = self._grip_rect = None
+        win32dock.refresh_cursor()
 
     def _mark_bar(self) -> None:
         if self._bar:
@@ -2993,6 +3013,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.append_log(f"还原桌面开关失败：{exc}")
         self.append_log(f"已停止：{serial}")
         self._update_rows()
+        win32dock.refresh_cursor()
 
     def stop_all(self) -> None:
         for serial in list(self.sessions):
@@ -3070,7 +3091,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if getattr(self, "_freeze_timer", None) is not None:
             self._freeze_timer.stop()
         if getattr(self, "_freeze", None) is not None:
+            was = self._freeze.isVisible()
             self._freeze.hide()
+            if was:
+                win32dock.refresh_cursor()
 
     def _retire_old(self, old: dict) -> None:
         """新会话已经接上，把上一路旧进程收掉。"""
@@ -3177,6 +3201,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception:
             pass
         self.tray.hide()
+        win32dock.refresh_cursor()
         QtWidgets.QApplication.instance().quit()
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
