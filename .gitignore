@@ -5,6 +5,9 @@ dist_release/
 *.spec
 build_installer/
 
+# 旧版本归档（不提交二进制）
+历史版本/
+
 # 运行时生成
 settings.json
 rec/

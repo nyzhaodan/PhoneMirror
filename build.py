@@ -9,6 +9,8 @@
 产物（dist_release/）：
     手机投屏_vX.Y.Z_绿色版.zip
     手机投屏_vX.Y.Z_安装版.exe
+
+旧版本的 exe / zip / spec 每次构建后自动挪进「历史版本\\」，外面只留当前版本。
 """
 from __future__ import annotations
 
@@ -25,7 +27,33 @@ ROOT = Path(__file__).resolve().parent
 APP = ROOT / "app"
 VER_FILE = APP / "version.py"
 REL = ROOT / "dist_release"
+HISTORY = ROOT / "历史版本"
 EXE_NAME = "手机投屏.exe"
+
+_VER_RE = re.compile(r"(\d+\.\d+\.\d+)")
+
+
+def archive_old(version: str) -> list[str]:
+    """把不是当前版本的产物挪进「历史版本」，外面只留最新的这一版。"""
+    HISTORY.mkdir(exist_ok=True)
+    moved: list[str] = []
+    targets: list[Path] = []
+    targets += sorted(ROOT.glob("手机投屏_v*.exe"))
+    targets += sorted(ROOT.glob("手机投屏_*_安装版.spec"))
+    targets += sorted(REL.glob("手机投屏_*"))
+    targets += sorted((ROOT / "dist").glob("手机投屏_*.exe")) if (ROOT / "dist").is_dir() else []
+    for f in targets:
+        if not f.is_file():
+            continue
+        m = _VER_RE.search(f.name)
+        if not m or m.group(1) == version:
+            continue
+        dest = HISTORY / f.name
+        if dest.exists():
+            dest.unlink()
+        shutil.move(str(f), str(dest))
+        moved.append(f.name)
+    return moved
 
 
 def read_version() -> str:
@@ -159,6 +187,9 @@ def main() -> None:
         print("安装版：", REL / setup.name)
 
     update_changelog(version)
+    moved = archive_old(version)
+    if moved:
+        print(f"历史版本：{len(moved)} 个旧文件已移入 {HISTORY.name}\\")
     for junk in ("build", "build_installer"):
         p = ROOT / junk
         if p.is_dir():
