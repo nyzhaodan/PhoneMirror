@@ -967,6 +967,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_screenoff = QtWidgets.QCheckBox("投屏时关闭手机屏幕")
         self.chk_reconnect = QtWidgets.QCheckBox("断线自动重连")
         self.chk_record = QtWidgets.QCheckBox("同时录屏到 MP4")
+        self.chk_record.toggled.connect(self._on_record_toggled)
         self.chk_touches = QtWidgets.QCheckBox("画面显示触摸点")
         ol.addWidget(self.chk_awake, 0, 0)
         ol.addWidget(self.chk_screenoff, 0, 1)
@@ -1349,21 +1350,21 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.btn_pro.setText(f"试用中 剩 {self.trial['days_left']:.1f} 天")
 
-    def _need_pro(self, what: str) -> bool:
-        """需要完整档时给提示，并留一个去开通的入口。"""
+    def _need_pro(self, what: str = "") -> bool:
+        """未注册时统一提示：请输入注册码，注册后使用此功能。点确定直接打开支持页。"""
         if self.pro:
             return True
         box = QtWidgets.QMessageBox(self)
-        box.setWindowTitle("完整功能")
-        box.setIcon(QtWidgets.QMessageBox.Info)
-        box.setText(f"{what} 属于完整档。\n\n"
-                    "完整档包含：平板 / 机顶盒 / 桌面 / 外接屏 / 摄像头 / OTG 模式、"
-                    "4K 与 H.265 / AV1 编码、100M 码率、装应用到设备、文件互传、录屏等。\n"
-                    f"试用还剩 {self.trial['days_left']:.1f} 天。")
-        btn_open = box.addButton("查看支持页", QtWidgets.QMessageBox.AcceptRole)
-        box.addButton("先用基础功能", QtWidgets.QMessageBox.RejectRole)
+        box.setWindowTitle("需要注册")
+        box.setIcon(QtWidgets.QMessageBox.Information)
+        box.setText("请输入注册码，注册后使用此功能。")
+        if what:
+            box.setInformativeText(f"「{what}」需要注册后才能使用。")
+        btn_ok = box.addButton("确定", QtWidgets.QMessageBox.AcceptRole)
+        box.addButton("取消", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(btn_ok)
         box.exec()
-        if box.clickedButton() is btn_open:
+        if box.clickedButton() is btn_ok:
             self.show_reward()
         return False
 
@@ -1442,7 +1443,7 @@ class MainWindow(QtWidgets.QMainWindow):
         guide = QtWidgets.QLabel(
             "步骤：① 扫码支持 20 元并截图留存\n"
             "② 复制下面的机器码，加作者微信，把截图 + 机器码一起发过去\n"
-            "③ 收到 8 位开通码后粘到输入框点激活\n"
+            "③ 收到开通码（形如 ABCD-EFGH）后粘到输入框点激活\n"
             f"也可以用邮箱：{version.__email__}　一台电脑一个码。")
         guide.setObjectName("hint")
         guide.setWordWrap(True)
@@ -2123,6 +2124,15 @@ class MainWindow(QtWidgets.QMainWindow):
             w.setEnabled(editable)
         if preset:
             size, fps, br, codec, orient = preset
+            # 未注册：超过基础档的预设点了要提示，并且把参数落到基础档能跑的值，
+            # 免得界面上写着 4K 实际只给 1080p
+            if not self.pro and not getattr(self, "_loading_cfg", False) \
+                    and (size > lic.FREE_SIZE or parse_mb(br) > lic.FREE_BITRATE_MAX
+                         or codec != lic.FREE_CODEC):
+                self._need_pro("4K / 高码率 / H.265 画质")
+                size = min(size, lic.FREE_SIZE)
+                br = lic.FREE_BITRATE
+                codec = lic.FREE_CODEC
             idx = self.size_combo.findData(size)
             self.size_combo.setCurrentIndex(idx if idx >= 0 else 0)
             idx = self.fps_combo.findData(fps)
@@ -2140,6 +2150,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.orient_combo.blockSignals(False)
                 self.cfg["display_orientation"] = orient
         self._update_quality_warn()
+
+    def _on_record_toggled(self, on: bool) -> None:
+        """录屏属于注册功能，勾上就提示并把勾去掉。"""
+        if on and not self.pro:
+            self.chk_record.blockSignals(True)
+            self.chk_record.setChecked(False)
+            self.chk_record.blockSignals(False)
+            self._need_pro("同时录屏到 MP4")
 
     def _update_quality_warn(self, *_a) -> None:
         """设置区里实时提示当前选择可能遇到的兼容性 / 带宽问题。"""
@@ -2924,6 +2942,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _apply_quality(self, preset_name: str, size: int, fps: int, bitrate: str,
                        codec: str = "h264", orient: int = 0) -> None:
+        # 未注册：画质小窗里选到超过基础档的档位，同样提示，并落到基础档
+        if not self.pro and (size > lic.FREE_SIZE or parse_mb(bitrate) > lic.FREE_BITRATE_MAX
+                             or codec != lic.FREE_CODEC):
+            self._need_pro("4K / 高码率 / H.265 画质")
+            size = min(size, lic.FREE_SIZE)
+            bitrate = lic.FREE_BITRATE
+            codec = lic.FREE_CODEC
         widgets = (self.preset_combo, self.size_combo, self.fps_combo,
                    self.bitrate_combo, self.codec_combo, self.orient_combo)
         for w in widgets:
