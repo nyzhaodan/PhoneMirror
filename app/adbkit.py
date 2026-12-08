@@ -14,6 +14,21 @@ from pathlib import Path
 CREATE_NO_WINDOW = 0x08000000
 
 
+# --------------------------------------------------------------------------- server
+# 本机经常还跑着别的 adb（ApkStart、Android Studio、模拟器）。它们版本不同，
+# 谁后启动谁就把 5037 上的 server 杀掉重建一次，重建之后所有无线连接会丢，
+# 后开机的设备也可能这会儿问不到。所以每次刷新都先把 server 拉起来。
+# 注意：不能用独立端口（ADB_SERVER_SOCKET 换端口），USB 设备只能被一台
+# adb server 抢到，换端口会导致 USB 设备在另一边看不到。
+def server_port() -> int:
+    return 5037
+
+
+def _ensure_server_env() -> None:
+    """保持默认 5037，与系统里其他 adb 共用同一台 server，USB 才不会互相看不见。"""
+    os.environ.pop("ADB_SERVER_SOCKET", None)
+
+
 # --------------------------------------------------------------------------- 路径
 def app_root() -> Path:
     """开发态返回项目根目录，打包态返回 exe 所在目录。"""
@@ -49,6 +64,7 @@ def scrcpy_path() -> str:
 
 # --------------------------------------------------------------------------- 进程
 def _run(cmd: list[str], timeout: float = 20.0) -> tuple[int, str]:
+    _ensure_server_env()
     p = subprocess.run(
         cmd,
         capture_output=True,
@@ -71,6 +87,7 @@ def adb(args: list[str], serial: str | None = None, timeout: float = 20.0) -> tu
 
 
 def ensure_server() -> None:
+    _ensure_server_env()
     adb(["start-server"], timeout=30)
 
 
@@ -101,17 +118,21 @@ class Device:
 
 def list_devices() -> list[Device]:
     _, out = adb(["devices", "-l"])
+    states = {"device", "offline", "unauthorized", "bootloader", "recovery",
+              "sideload", "host", "no", "connecting", "authorizing", "unknown"}
     devices: list[Device] = []
     for raw in out.splitlines():
         line = raw.strip()
         if not line or line.lower().startswith("list of devices"):
             continue
-        if line.startswith("*"):
-            continue
+        if line.startswith("*") or line.lower().startswith("adb"):
+            continue        # "* daemon ..." 与 "adb.exe: failed ..." 这类提示行
         parts = line.split()
         if len(parts) < 2:
             continue
         serial, state = parts[0], parts[1]
+        if state not in states:
+            continue        # 认不出来的行（报错、提示）一律不要当成设备
         model = product = ""
         for token in parts[2:]:
             if token.startswith("model:"):
@@ -480,6 +501,18 @@ def screenshot(serial: str, dest: Path) -> tuple[bool, str]:
                            creationflags=CREATE_NO_WINDOW)
     ok = p.returncode == 0 and dest.exists() and dest.stat().st_size > 1024
     return ok, str(dest) if ok else "截图失败"
+
+
+def ensure_device(serial: str) -> bool:
+    """动手之前先确认这台是连上的；无线地址没连就先 connect 一次。"""
+    if not serial:
+        return False
+    if ":" in serial:
+        connect_wireless(serial)
+    for d in list_devices():
+        if d.serial == serial and d.usable:
+            return True
+    return False
 
 
 def push_file(serial: str, local: Path, remote_dir: str = "/sdcard/Download/") -> tuple[bool, str]:

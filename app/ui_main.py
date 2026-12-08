@@ -986,6 +986,19 @@ class MainWindow(QtWidgets.QMainWindow):
         gl = QtWidgets.QGridLayout(gb)
         gl.setContentsMargins(8, 6, 8, 6)
         gl.setSpacing(4)
+
+        # 这一页自己的设备下拉框：装 APK、推/取文件、列应用都按这里选的设备走，
+        # 不用先去「设备」页选。
+        self.tool_combo = QtWidgets.QComboBox()
+        self.tool_combo.setToolTip("选择要对哪台设备操作")
+        self.tool_combo.currentIndexChanged.connect(self._on_tool_device_changed)
+        self.btn_tool_refresh = QtWidgets.QPushButton("刷新")
+        self.btn_tool_refresh.setFixedWidth(56)
+        self.btn_tool_refresh.clicked.connect(self.refresh_devices)
+        gl.addWidget(QtWidgets.QLabel("设备"), 0, 0)
+        gl.addWidget(self.tool_combo, 0, 1, 1, 2)
+        gl.addWidget(self.btn_tool_refresh, 0, 3)
+
         self.btn_apk = QtWidgets.QPushButton("安装 APK")
         self.btn_apk.setToolTip("选 APK 装到手机；也可以直接把 apk 拖进本窗口")
         self.btn_apk.clicked.connect(self.install_apk_dialog)
@@ -993,9 +1006,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_push.clicked.connect(self.push_file_dialog)
         self.btn_pull = QtWidgets.QPushButton("从手机取文件")
         self.btn_pull.clicked.connect(self.pull_file_dialog)
-        gl.addWidget(self.btn_apk, 0, 0)
-        gl.addWidget(self.btn_push, 0, 1)
-        gl.addWidget(self.btn_pull, 0, 2)
+        gl.addWidget(self.btn_apk, 1, 0)
+        gl.addWidget(self.btn_push, 1, 1)
+        gl.addWidget(self.btn_pull, 1, 2)
 
         self.pkg_combo = QtWidgets.QComboBox()
         self.pkg_combo.setEditable(True)
@@ -1003,9 +1016,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_pkg_refresh = QtWidgets.QPushButton("列出应用")
         self.btn_pkg_refresh.setFixedWidth(76)
         self.btn_pkg_refresh.clicked.connect(self.refresh_packages)
-        gl.addWidget(QtWidgets.QLabel("应用"), 1, 0)
-        gl.addWidget(self.pkg_combo, 1, 1, 1, 2)
-        gl.addWidget(self.btn_pkg_refresh, 1, 3)
+        gl.addWidget(QtWidgets.QLabel("应用"), 2, 0)
+        gl.addWidget(self.pkg_combo, 2, 1, 1, 2)
+        gl.addWidget(self.btn_pkg_refresh, 2, 3)
 
         row = QtWidgets.QHBoxLayout()
         self.btn_app_start = QtWidgets.QPushButton("启动")
@@ -1016,7 +1029,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_app_un.clicked.connect(lambda: self.pkg_action("uninstall"))
         for b in (self.btn_app_start, self.btn_app_stop, self.btn_app_un):
             row.addWidget(b)
-        gl.addLayout(row, 2, 0, 1, 4)
+        gl.addLayout(row, 3, 0, 1, 4)
         lay.addWidget(gb)
 
         gb2 = QtWidgets.QGroupBox("快捷操作")
@@ -1049,13 +1062,44 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tool_hint.setObjectName("hint")
         self.tool_hint.setWordWrap(True)
         lay.addWidget(self.tool_hint)
+        self._sync_tool_combo()
         return page
 
     # ============================================================ 工具动作
+    def _on_tool_device_changed(self, _index: int = 0) -> None:
+        """工具页选了哪台，主设备下拉框也跟着切过去，避免两处不一致。"""
+        serial = self.tool_combo.currentData() or ""
+        if not serial:
+            return
+        idx = self.device_combo.findData(serial)
+        if idx >= 0 and idx != self.device_combo.currentIndex():
+            self.device_combo.setCurrentIndex(idx)
+
+    def _sync_tool_combo(self) -> None:
+        """把主下拉框里的设备复制一份到工具页的下拉框。"""
+        combo = getattr(self, "tool_combo", None)
+        if combo is None:
+            return
+        cur = combo.currentData() or self.current_serial()
+        combo.blockSignals(True)
+        combo.clear()
+        for i in range(self.device_combo.count()):
+            combo.addItem(self.device_combo.itemText(i), self.device_combo.itemData(i))
+        if cur:
+            idx = combo.findData(cur)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
+
     def _tool_serial(self, need_device: bool = True) -> str:
-        serial = self._target_serial()
+        combo = getattr(self, "tool_combo", None)
+        serial = (combo.currentData() if combo is not None else "") or self._target_serial()
         if need_device and not serial:
-            self.append_log("没有选设备：先在「设备」页选一台。")
+            self.append_log("没有选设备：先在「设备」页或本页的设备下拉框里选一台，再点刷新。")
+            try:
+                self.tool_hint.setText("还没有设备：先点本页右上角「刷新」，再在设备下拉框里选一台。")
+            except Exception:
+                pass
         return serial
 
     def install_apk_dialog(self, path: str = "") -> None:
@@ -1070,7 +1114,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if not path:
             return
         self.append_log(f"正在安装 {Path(path).name} …")
-        self._run(lambda: adbkit.install_apk(serial, Path(path)),
+
+        def work():
+            adbkit.ensure_device(serial)
+            return adbkit.install_apk(serial, Path(path))
+
+        self._run(work,
                   lambda res: self.append_log(
                       ("安装成功：" if res[0] else "安装失败：") + Path(path).name + "  " + res[1]))
 
@@ -1083,8 +1132,13 @@ class MainWindow(QtWidgets.QMainWindow):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "选要推到手机的文件")
         if not path:
             return
-        self._run(lambda: adbkit.push_file(serial, Path(path),
-                                           self.cfg.get("remote_dir", "/sdcard/Download/")),
+
+        def work():
+            adbkit.ensure_device(serial)
+            return adbkit.push_file(serial, Path(path),
+                                    self.cfg.get("remote_dir", "/sdcard/Download/"))
+
+        self._run(work,
                   lambda res: self.append_log(("已推送：" if res[0] else "推送失败：") + res[1]))
 
     def pull_file_dialog(self) -> None:
@@ -1098,7 +1152,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if not ok or not remote.strip():
             return
         dest = adbkit.app_root() / "取回的文件"
-        self._run(lambda: adbkit.pull_file(serial, remote.strip(), dest),
+
+        def work():
+            adbkit.ensure_device(serial)
+            return adbkit.pull_file(serial, remote.strip(), dest)
+
+        self._run(work,
                   lambda res: self.append_log(("已取回：" if res[0] else "取回失败：") + res[1]))
 
     def refresh_packages(self) -> None:
@@ -1111,6 +1170,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.append_log("正在读应用列表…")
 
         def work():
+            adbkit.ensure_device(serial)
             pkgs = adbkit.list_packages(serial)
             rows = []
             for p in pkgs:
@@ -1167,7 +1227,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         fn = {"start": adbkit.start_pkg, "stop": adbkit.force_stop,
               "uninstall": adbkit.uninstall_pkg}[action]
-        self._run(lambda: fn(serial, pkg),
+
+        def work():
+            adbkit.ensure_device(serial)
+            return fn(serial, pkg)
+
+        self._run(work,
                   lambda res: self.append_log(f"{pkg} → {action}：" + (res[1] or str(res[0]))))
 
     def device_key(self, code: str) -> None:
@@ -1773,17 +1838,23 @@ class MainWindow(QtWidgets.QMainWindow):
             # USB 直连：序列号不是 IP，不要塞进地址栏，免得误点“连接”
             self.host_edit.clear()
             self.host_edit.setPlaceholderText("USB 直连不用填 IP；要转无线点「USB转无线」")
+        self._sync_tool_combo()
 
     def refresh_devices(self) -> None:
         self.btn_refresh.setEnabled(False)
-        # 先把记过的无线设备重连一遍：别的 adb（ApkStart/Android Studio）重启
-        # server 会把无线连接清掉，只 list 的话设备就像凭空消失了。
+        # 记过的无线地址 + 之前扫到过的地址都带上重连一遍：别的 adb（ApkStart /
+        # Android Studio）重启 server 会把无线连接清掉，只 list 的话设备就像凭空消失。
         addrs = [h.get("serial", "") for h in self.cfg.get("history", [])
-                 if ":" in (h.get("serial") or "")][:6]
+                 if ":" in (h.get("serial") or "")][:4]
+        for a in list(self._discovered):
+            if ":" in a and a not in addrs:
+                addrs.append(a)
+        addrs = addrs[:8]
         prefer = self._prefer_serial
         self._prefer_serial = ""
 
         def work():
+            adbkit.ensure_server()
             if addrs:
                 adbkit.ensure_wireless(addrs)
             # 顺手做一次 mdns 发现：开了「无线调试」的设备（联想平板这类随机端口）
@@ -1794,7 +1865,18 @@ class MainWindow(QtWidgets.QMainWindow):
                     self._discovered[it["address"]] = it
             except Exception:
                 pass
-            return adbkit.list_devices()
+            devs = adbkit.list_devices()
+            if not any(d.usable for d in devs):
+                # 一台都没连上：多半是设备在软件启动之后才开机，mDNS 没广播出来。
+                # 主动扫一遍局域网并连上去，刷新完就能在列表里看到它。
+                try:
+                    for it in adbkit.lan_scan():
+                        it.setdefault("connected", False)
+                        self._discovered[it["address"]] = it
+                except Exception:
+                    pass
+                devs = adbkit.list_devices()
+            return devs
 
         self._run(work, lambda devs: self._on_devices(devs, prefer),
                   lambda m: self.btn_refresh.setEnabled(True))
@@ -1838,6 +1920,21 @@ class MainWindow(QtWidgets.QMainWindow):
             if idx >= 0:
                 self.device_combo.setCurrentIndex(idx)
         self.device_combo.blockSignals(False)
+
+        # 「工具」页自己那个设备下拉框同步一份，装 APK / 推文件时直接在那儿选设备
+        tool_combo = getattr(self, "tool_combo", None)
+        if tool_combo is not None:
+            cur = tool_combo.currentData() or self.current_serial() or prev
+            tool_combo.blockSignals(True)
+            tool_combo.clear()
+            for title, serial in rows:
+                tool_combo.addItem(title, serial)
+            if cur:
+                idx = tool_combo.findData(cur)
+                if idx >= 0:
+                    tool_combo.setCurrentIndex(idx)
+            tool_combo.blockSignals(False)
+            self.btn_tool_refresh.setEnabled(True)
 
         # 注意：这里不要再调 _on_device_changed()。
         # 刷新只是重画列表，绝不能把用户手输在“地址”里的 IP 覆盖掉。
